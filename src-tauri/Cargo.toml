@@ -1,6 +1,6 @@
 [package]
 name = "file-scanner"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2021"
 
 [lib]
@@ -11,6 +11,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
+# Signature post-quantique ML-DSA-65 des mises à jour (pq_update.rs)
+fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-65"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
@@ -75,4 +78,5 @@ codegen-units = 1
 strip = true
 
 [dev-dependencies]
+fips204 = { version = "0.4", default-features = false, features = ["default-rng", "ml-dsa-65"] }
 lopdf = "0.44"

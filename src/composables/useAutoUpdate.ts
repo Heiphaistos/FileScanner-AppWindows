@@ -10,6 +10,7 @@
 // donc ce second chemin n'a pas de cible ici et n'est pas repris.
 
 import { check } from '@tauri-apps/plugin-updater'
+import { invoke } from '@tauri-apps/api/core'
 import { ask, message } from '@tauri-apps/plugin-dialog'
 
 /**
@@ -30,6 +31,8 @@ export async function checkForUpdate(silencieux = true): Promise<boolean> {
       if (!silencieux) await message('FileScanner est a jour.', { title: 'Mise a jour' })
       return false
     }
+    // Seconde signature, post-quantique (ML-DSA-65) du manifeste : sans elle, rien n'est propose ni telecharge.
+    await invoke('update_verify_pq', { raw: update.rawJson })
 
     const accepte = await ask(
       `FileScanner ${update.version} est disponible (vous avez la ${update.currentVersion}).` +

@@ -1,3 +1,4 @@
+mod pq_update;
 pub mod ai {
     pub mod local_inference;
 }
@@ -40,6 +41,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::pq_update::update_verify_pq,
             commands::scan_file,
             commands::get_settings,
             commands::save_settings,
