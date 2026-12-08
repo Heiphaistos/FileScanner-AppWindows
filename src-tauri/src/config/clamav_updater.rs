@@ -45,6 +45,7 @@ pub async fn download_databases(db_dir: &Path) -> Result<Vec<String>, ScanError>
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(600))
         .user_agent("FileScanner/1.0 (ClamAV database client)")
+        .https_only(true)
         .build()?;
 
     let mut downloaded = Vec::new();
@@ -66,13 +67,82 @@ pub async fn download_databases(db_dir: &Path) -> Result<Vec<String>, ScanError>
             continue;
         }
 
+        if response.content_length().is_some_and(|n| n > MAX_DB_BYTES) {
+            log::warn!("Base {} refusée : taille annoncée démesurée", filename);
+            continue;
+        }
         let bytes = response.bytes().await?;
-        std::fs::write(&dest, &bytes)?;
+        // Une base tronquée, corrompue ou remplacée par une page d'erreur écrasait la bonne :
+        // les signatures n'étaient alors plus chargées et les malwares connus ressortaient
+        // « sains », sans aucun avertissement. On vérifie avant de remplacer.
+        if let Err(why) = validate_cvd(&bytes) {
+            log::warn!("Base {} refusée ({why}) : l'ancienne est conservée", filename);
+            continue;
+        }
+        // Écriture atomique : fichier temporaire puis renommage.
+        let tmp = db_dir.join(format!("{filename}.part"));
+        std::fs::write(&tmp, &bytes)?;
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         log::info!("Écrit {} ({} octets)", dest.display(), bytes.len());
         downloaded.push(filename.to_string());
     }
 
     Ok(downloaded)
+}
+
+/// Plafond de taille d'une base (main.cvd pèse ~170 Mo).
+const MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Vérifie qu'un téléchargement est bien une base ClamAV complète et intacte.
+///
+/// En-tête CVD (512 octets, champs séparés par `:`) : `ClamAV-VDB:date:version:nb:niveau:MD5:…`.
+/// Le champ MD5 est l'empreinte du contenu qui suit l'en-tête. Ce contrôle détecte troncature
+/// et corruption ; l'authenticité repose sur HTTPS (la signature RSA de ClamAV n'est pas vérifiée).
+fn validate_cvd(bytes: &[u8]) -> Result<(), String> {
+    use md5::{Digest, Md5};
+    if bytes.len() as u64 > MAX_DB_BYTES {
+        return Err("fichier trop volumineux".into());
+    }
+    if bytes.len() <= 512 || !bytes.starts_with(b"ClamAV-VDB:") {
+        return Err("ce n'est pas une base ClamAV".into());
+    }
+    let header = String::from_utf8_lossy(&bytes[..512]);
+    let expected = header.split(':').nth(5).map(str::trim).unwrap_or_default();
+    if expected.len() != 32 {
+        return Err("en-tête sans empreinte".into());
+    }
+    let actual = hex::encode(Md5::digest(&bytes[512..]));
+    if !expected.eq_ignore_ascii_case(&actual) {
+        return Err("empreinte différente de celle de l'en-tête (téléchargement incomplet ou altéré)".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests_cvd {
+    use super::validate_cvd;
+    use md5::{Digest, Md5};
+
+    fn cvd(corps: &[u8]) -> Vec<u8> {
+        let mut h = format!("ClamAV-VDB:01 Jan 2026:1:10:90:{}:sig:builder:0", hex::encode(Md5::digest(corps))).into_bytes();
+        h.resize(512, b' ');
+        h.extend_from_slice(corps);
+        h
+    }
+
+    #[test]
+    fn base_intacte_acceptee_base_tronquee_ou_etrangere_refusee() {
+        let ok = cvd(b"contenu de la base");
+        assert!(validate_cvd(&ok).is_ok());
+        assert!(validate_cvd(&ok[..ok.len() - 3]).is_err(), "tronquée");
+        assert!(validate_cvd(b"<html>403 Forbidden</html>").is_err(), "page d'erreur");
+        let mut altere = ok.clone();
+        *altere.last_mut().unwrap() ^= 1;
+        assert!(validate_cvd(&altere).is_err(), "altérée");
+    }
 }
 
 /// Détecte si ClamAV est installé localement et retourne le chemin de sa DB.

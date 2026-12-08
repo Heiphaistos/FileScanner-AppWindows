@@ -16,7 +16,6 @@ base64 = "0.22"
 fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-65"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tauri-plugin-shell = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }

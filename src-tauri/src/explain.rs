@@ -45,10 +45,16 @@ pub fn explain(result: &ScanResult) -> String {
 
     // 1. Verdict d'abord (résultat en tête).
     match result.verdict {
+        Verdict::Malicious if result.assessment.category == "menace_probable" => out.push_str(
+            "⛔ Menace probable, non confirmée : ce fichier se comporte comme un malware, mais aucune base antivirus ne le reconnaît formellement. Ne l'exécute pas sans avoir vérifié sa provenance.\n\n"),
         Verdict::Malicious => out.push_str(
             "⛔ Ce fichier est dangereux. Ne l'ouvre pas et ne l'exécute pas.\n\n"),
         Verdict::Suspicious => out.push_str(
             "⚠️ Ce fichier est suspect. Par prudence, ne l'ouvre pas sans vérification.\n\n"),
+        // Sain MAIS avec des alertes : le dire, sinon « aucun signe de danger » contredit la
+        // liste de détections affichée juste en dessous.
+        Verdict::Safe if !result.detections.is_empty() => out.push_str(
+            "✅ Faux positif probable : ce fichier est très probablement sain. Les alertes relevées correspondent à des fonctions courantes de logiciels légitimes, pas à un comportement de virus.\n\n"),
         Verdict::Safe => out.push_str(
             "✅ Aucun signe de danger détecté sur ce fichier.\n\n"),
         Verdict::Unknown => out.push_str(
@@ -67,6 +73,10 @@ pub fn explain(result: &ScanResult) -> String {
             "Probabilité de menace réelle : {} % — probabilité de fausse alerte : {} %.\n\n",
             a.malicious_probability, a.false_positive_probability
         ));
+    }
+
+    if !a.evidence.is_empty() && !result.detections.is_empty() {
+        out.push_str(&format!("Niveau de preuve : {}\n\n", a.evidence));
     }
 
     // 3. Ce qui a été détecté, traduit.
