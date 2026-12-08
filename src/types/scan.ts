@@ -116,6 +116,12 @@ export interface Detection {
 }
 
 export interface Assessment {
+  /** sain | faux_positif_probable | douteux | menace_probable | menace_confirmee */
+  category?: string
+  headline?: string
+  /** Niveau de preuve : preuve directe (base antivirus) ou déduction (comportement). */
+  evidence?: string
+  advice?: string
   malicious_probability: number
   false_positive_probability: number
   label: string

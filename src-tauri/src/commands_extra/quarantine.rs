@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::error::ScanError;
 
 const QUARANTINE_KEY_FILE: &str = "quarantine.key";
+const MAX_QUARANTINE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct QuarantineMeta {
@@ -78,7 +79,15 @@ fn get_or_create_key(qdir: &Path) -> Result<[u8; 32], String> {
             if let Ok(username) = std::env::var("USERNAME") {
                 let key_str = key_path.to_string_lossy().to_string();
                 // Désactiver l'héritage et ne garder que le propriétaire en lecture
-                let _ = std::process::Command::new("icacls")
+                // Chemin absolu : un simple « icacls » est résolu par Windows dans le dossier
+                // de l'application puis le dossier courant AVANT System32, où n'importe quel
+                // icacls.exe déposé là serait exécuté à sa place.
+                let icacls = std::env::var_os("SystemRoot")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                    .join("System32")
+                    .join("icacls.exe");
+                let _ = std::process::Command::new(icacls)
                     .args([
                         &key_str,
                         "/inheritance:r",
@@ -151,6 +160,11 @@ fn quarantine_into(qdir: &Path, source: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(qdir).map_err(|e| e.to_string())?;
     let key = get_or_create_key(qdir)?;
 
+    // Chargé en entier en mémoire pour être chiffré : même plafond que le scan.
+    let size = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
+    if size > MAX_QUARANTINE_BYTES {
+        return Err("Fichier trop volumineux pour la quarantaine (2 Go maximum)".to_string());
+    }
     let raw = std::fs::read(source).map_err(|e| e.to_string())?;
     let sha256 = hex::encode(Sha256::digest(&raw));
     let quar_path = qdir.join(format!("{sha256}.quar"));
