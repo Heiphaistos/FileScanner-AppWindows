@@ -13,7 +13,7 @@ fn suspicious_imports() -> &'static [&'static str] {
     "VirtualAlloc",
     "WriteProcessMemory",
     "CreateRemoteThread",
-    "NtUnmapViewOfSection",
+    crate::txt!("NtUnmapViewOfSection"),
     "ZwUnmapViewOfSection",
     "SetWindowsHookEx",
     "GetAsyncKeyState",
@@ -219,7 +219,7 @@ fn classify_import_severity(import: &str) -> Severity {
     let critical = &[
         "CreateRemoteThread",
         "WriteProcessMemory",
-        "NtUnmapViewOfSection",
+        crate::txt!("NtUnmapViewOfSection"),
         "ZwUnmapViewOfSection",
     ];
     // High : hooking, téléchargement, exécution directe — suspect mais pas forcément malveillant

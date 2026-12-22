@@ -184,7 +184,7 @@ pub fn import(name: &str) -> Kb {
             "Débogueurs, « trainers » de jeux, outils de patch.",
             20,
         )
-    } else if has("NtUnmapViewOfSection") || has("ZwUnmapViewOfSection") {
+    } else if has(crate::txt!("NtUnmapViewOfSection")) || has("ZwUnmapViewOfSection") {
         kb(
             "Retire une partie de la mémoire d'un processus.",
             "Première étape du « process hollowing » (vider un programme sain pour y loger un malware).",
