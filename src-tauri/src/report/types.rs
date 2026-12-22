@@ -222,7 +222,17 @@ pub struct Detection {
 
 /// Évaluation globale du fichier.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Assessment {
+    /// Catégorie sans ambiguïté : `sain`, `faux_positif_probable`, `douteux`,
+    /// `menace_probable` (déduite du comportement) ou `menace_confirmee` (base antivirus).
+    pub category: String,
+    /// Titre en clair de la catégorie.
+    pub headline: String,
+    /// Niveau de preuve : sur quoi repose la conclusion (preuve directe ou déduction).
+    pub evidence: String,
+    /// Conduite à tenir.
+    pub advice: String,
     pub malicious_probability: u8,
     pub false_positive_probability: u8,
     pub label: String,

@@ -37,6 +37,8 @@ struct Ctx {
     script_memory: bool,
     script_obfuscated: bool,
     injection_trio: bool,
+    /// Marqueurs de rançongiciel présents (note de rançon, suppression des sauvegardes).
+    ransomware_rule: bool,
 }
 
 const DOWNLOAD_CALLS: &[&str] = &[
@@ -86,7 +88,7 @@ fn build_ctx(r: &ScanResult, vt: Option<&VtResult>, intel: &[IntelResult], is_in
                 .iter()
                 .filter(|c| {
                     let lines: Vec<_> = s.matched_lines.iter().filter(|l| &l.pattern == *c).collect();
-                    lines.is_empty() || !lines.iter().all(|l| is_comment(&l.line_content))
+                    lines.is_empty() || !lines.iter().all(|l| is_comment(&l.line_content, &s.script_type))
                 })
                 .map(|c| c.to_ascii_lowercase())
                 .collect()
@@ -107,7 +109,7 @@ fn build_ctx(r: &ScanResult, vt: Option<&VtResult>, intel: &[IntelResult], is_in
         || r.mime_type.starts_with("text/plain")
         || r.mime_type.starts_with("image/");
 
-    Ctx {
+    let mut ctx = Ctx {
         known_good,
         vt_clean,
         vt_widely_seen,
@@ -126,7 +128,20 @@ fn build_ctx(r: &ScanResult, vt: Option<&VtResult>, intel: &[IntelResult], is_in
         script_memory: has_call(MEMORY_EXEC) || has_call(MEMORY_DOWNLOAD),
         script_obfuscated: r.script_info.as_ref().is_some_and(|s| s.obfuscation_detected),
         injection_trio: imp(crate::txt!("virtualallocex")) && imp("writeprocessmemory") && imp("createremotethread"),
-    }
+        ransomware_rule: false,
+    };
+    let ransom_calls = ["vssadmin delete", "wbadmin delete"];
+    ctx_ransom(&mut ctx, r, calls.iter().any(|c| ransom_calls.contains(&c.as_str())));
+    ctx
+}
+
+/// Comportement de rançongiciel : note de rançon ou destruction des sauvegardes. Un nom de
+/// famille seulement CITÉ (article, outil de sécurité) ne compte pas.
+fn ctx_ransom(c: &mut Ctx, r: &ScanResult, script_wipes_backups: bool) {
+    c.ransomware_rule = script_wipes_backups
+        || r.yara_matches.iter().any(|m| {
+            matches!(m.rule_name.as_str(), "Ransomware_Strings" | "Ransomware_Note_Names" | "Ransomware_ShadowCopy")
+        });
 }
 
 /// Signal brut avant contextualisation.
@@ -161,16 +176,31 @@ fn factor(label: impl Into<String>, delta: i16) -> Factor {
     Factor { label: label.into(), delta }
 }
 
-fn is_comment(line: &str) -> bool {
+/// Ligne de commentaire dans le langage du script (`lang` = extension ou type détecté).
+///
+/// Le marqueur dépend du langage : `'` ouvre un commentaire en VBScript mais une chaîne en
+/// PowerShell (`'…' | iex`), `::` n'est un commentaire qu'en batch, `*` peut être une
+/// multiplication en JavaScript. Les confondre laissait un script actif se faire passer pour
+/// un commentaire et perdre 30 points. Dans le doute, la ligne est considérée comme ACTIVE.
+pub(crate) fn is_comment(line: &str, lang: &str) -> bool {
     let t = line.trim_start();
-    t.starts_with('#')
-        || t.starts_with("//")
-        || t.starts_with("::")
-        || t.starts_with('\'')
-        || t.starts_with("<#")
-        || t.starts_with("/*")
-        || t.starts_with('*')
-        || t.to_ascii_lowercase().starts_with("rem ")
+    let l = t.to_ascii_lowercase();
+    // Commentaire bloc ouvert ET refermé sur la même ligne avec du code derrière : actif.
+    let block = |open: &str, close: &str| {
+        t.starts_with(open) && t.find(close).is_none_or(|i| t[i + close.len()..].trim().is_empty())
+    };
+    let lang = lang.to_ascii_lowercase();
+    let lang = lang.trim_start_matches('.');
+    match lang {
+        "bat" | "cmd" | "batch" => t.starts_with("::") || l == "rem" || l.starts_with("rem ") || l.starts_with("@rem "),
+        "vbs" | "vbe" | "vba" | "bas" | "vbscript" => t.starts_with('\'') || l.starts_with("rem "),
+        "ps1" | "psm1" | "psd1" | "powershell" => (t.starts_with('#') && !t.starts_with("#>")) || block("<#", "#>"),
+        "sh" | "bash" | "zsh" | "ksh" | "shell" | "py" | "python" | "rb" | "ruby" | "pl" | "perl" => t.starts_with('#'),
+        "js" | "jse" | "mjs" | "cjs" | "ts" | "javascript" | "jscript" | "wsf" | "hta" => t.starts_with("//") || block("/*", "*/"),
+        "php" => t.starts_with("//") || t.starts_with('#') || block("/*", "*/"),
+        // Langage inconnu : seuls les marqueurs sans ambiguïté.
+        _ => t.starts_with('#') || t.starts_with("//") || l.starts_with("rem "),
+    }
 }
 
 /// Règles YARA qui détectent un NOM (famille, outil) plutôt qu'un comportement.
@@ -269,7 +299,7 @@ fn collect_signals(r: &ScanResult, intel: &[IntelResult], vt: Option<&VtResult>)
                 for l in &lines {
                     evidence.push(format!("Ligne {} : {}", l.line_number, l.line_content));
                 }
-                if !lines.is_empty() && lines.iter().all(|l| is_comment(&l.line_content)) {
+                if !lines.is_empty() && lines.iter().all(|l| is_comment(&l.line_content, &si.script_type)) {
                     own.push(factor("n'apparaît que dans des commentaires (jamais exécuté)", -30));
                 }
             }
@@ -397,6 +427,15 @@ fn context_factors(sig: &Signal, c: &Ctx) -> Vec<Factor> {
         }
         Kind::Import if c.injection_trio && [crate::txt!("virtualallocex"), "writeprocessmemory", "createremotethread"].iter().any(|k| v.contains(k)) => {
             f.push(factor("les 3 fonctions de l'injection de code sont présentes ensemble", 20));
+        }
+        // Chiffrer n'est pas suspect en soi (HTTPS, coffres, licences, sauvegardes) : seul le
+        // couple chiffrement + comportement de rançongiciel l'est.
+        Kind::Import if v.contains("crypt") => {
+            if c.ransomware_rule {
+                f.push(factor("API de chiffrement ET marqueurs de rançongiciel (note de rançon ou suppression des sauvegardes) dans le même fichier", 45));
+            } else {
+                f.push(factor("aucun comportement de rançongiciel associé (ni note de rançon, ni suppression des sauvegardes) : usage cryptographique ordinaire", -3));
+            }
         }
         Kind::Structure if c.is_installer && matches!(sig.group, "packing" | "signature") => {
             f.push(factor("le fichier est un installeur : données compressées et liens web sont normaux", -10));
@@ -539,7 +578,23 @@ pub fn assess(r: &mut ScanResult, is_installer: bool) {
         )
     };
 
+    // Niveau de preuve : une correspondance exacte dans une base (signature, antivirus) est
+    // une PREUVE ; une combinaison de techniques n'est qu'une DÉDUCTION, à dire clairement.
+    let confirmed = hard_hit || detections.iter().any(|d| d.id.starts_with("intel:") && d.confidence >= 90);
+    let (category, headline, evidence, advice) = classify(p, n_det, confirmed);
+    // Le libellé court (repris tel quel par tous les rapports exportés) porte la catégorie.
+    let label = match category {
+        "faux_positif_probable" => "Faux positif probable".to_string(),
+        "menace_confirmee" => "Menace confirmée".to_string(),
+        "menace_probable" => "Menace probable, non confirmée par un antivirus".to_string(),
+        _ => label,
+    };
+
     r.assessment = Assessment {
+        category: category.into(),
+        headline: headline.into(),
+        evidence,
+        advice: advice.into(),
         malicious_probability: p,
         false_positive_probability: if n_det == 0 { 0 } else { 100 - p },
         label,
@@ -555,6 +610,48 @@ pub fn assess(r: &mut ScanResult, is_installer: bool) {
     r.detections = detections;
     r.verdict_score = p;
     r.verdict = verdict_for(p);
+}
+
+/// Range le résultat dans une catégorie sans ambiguïté pour l'utilisateur.
+///
+/// Renvoie (identifiant, titre, niveau de preuve, conduite à tenir). L'identifiant est stable
+/// (utilisé par l'interface) : `sain`, `faux_positif_probable`, `douteux`, `menace_probable`,
+/// `menace_confirmee`.
+pub fn classify(p: u8, n_det: usize, confirmed: bool) -> (&'static str, &'static str, String, &'static str) {
+    match p {
+        65..=100 if confirmed => (
+            "menace_confirmee",
+            "Menace confirmée",
+            "Preuve directe : ce fichier exact est répertorié comme malveillant par une base antivirus ou de réputation. Ce n'est pas une déduction.".into(),
+            "Ne pas ouvrir ni exécuter. Supprimer le fichier ou le mettre en quarantaine.",
+        ),
+        65..=100 => (
+            "menace_probable",
+            "Menace probable — non confirmée par un antivirus",
+            "Déduction, pas preuve : le fichier combine des techniques typiques des malwares, mais aucune base antivirus ne reconnaît ce fichier exact. Un outil d'administration ou de test de sécurité légitime peut présenter le même profil.".into(),
+            "Ne pas exécuter sans avoir vérifié la provenance (site officiel de l'éditeur, expéditeur). Dans le doute, supprimer.",
+        ),
+        26..=64 => (
+            "douteux",
+            "Douteux — ni preuve de malveillance, ni garantie",
+            "Indices seulement : des éléments inhabituels existent, mais on les retrouve aussi dans des logiciels légitimes. Aucun ne prouve une intention malveillante.".into(),
+            "Vérifier l'origine du fichier avant de l'ouvrir. S'il vient d'une source de confiance, il est très probablement sain.",
+        ),
+        _ if n_det > 0 => (
+            "faux_positif_probable",
+            "Faux positif probable — fichier très probablement sain",
+            format!(
+                "{n_det} alerte(s) relevée(s), toutes typiques de logiciels légitimes (chiffrement, accès réseau, lancement de programmes, compression…). Aucune n'est une preuve de malveillance : un antivirus qui signalerait ce fichier sur ces seuls critères se tromperait très probablement."
+            ),
+            "Aucune action nécessaire si le fichier vient d'une source que vous connaissez.",
+        ),
+        _ => (
+            "sain",
+            "Aucune alerte",
+            "Aucun indicateur suspect n'a été trouvé dans ce fichier.".into(),
+            "Aucune action nécessaire.",
+        ),
+    }
 }
 
 fn sev_rank(s: &Severity) -> u8 {
@@ -673,5 +770,55 @@ mod tests {
         let absent = exe(SigStatus::Absent, APP_ORDINAIRE, REGLES_ORDINAIRES);
         assert!(invalid.verdict_score > absent.verdict_score, "{} > {}", invalid.verdict_score, absent.verdict_score);
         assert_ne!(invalid.verdict, Verdict::Safe, "p = {}", invalid.verdict_score);
+    }
+
+    // ── Audit 2026-12 ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn chiffrement_seul_est_un_usage_ordinaire() {
+        let r = exe(SigStatus::Absent, &[("CryptEncrypt", Severity::Medium), ("CryptDecrypt", Severity::Medium)], &[]);
+        assert_eq!(r.verdict, Verdict::Safe, "p = {}", r.verdict_score);
+        assert_eq!(r.assessment.category, "faux_positif_probable");
+        let d = r.detections.iter().find(|d| d.value == "CryptEncrypt").unwrap();
+        assert!(d.factors.iter().any(|f| f.delta < 0 && f.label.contains("usage cryptographique ordinaire")));
+        assert!(d.confidence <= 5, "confiance = {}", d.confidence);
+    }
+
+    #[test]
+    fn chiffrement_avec_destruction_des_sauvegardes_est_une_menace() {
+        let r = exe(SigStatus::Absent, &[("CryptEncrypt", Severity::Medium)], &[("Ransomware_ShadowCopy", Severity::Critical)]);
+        assert_eq!(r.verdict, Verdict::Malicious, "p = {}", r.verdict_score);
+        let d = r.detections.iter().find(|d| d.value == "CryptEncrypt").unwrap();
+        assert!(d.factors.iter().any(|f| f.delta > 0 && f.label.contains("rançongiciel")));
+        assert_eq!(r.assessment.category, "menace_probable", "déduite du comportement, aucune base antivirus");
+    }
+
+    #[test]
+    fn un_nom_de_famille_cite_ne_rend_pas_le_chiffrement_suspect() {
+        // Un outil de sécurité ou un article CITE des familles : ce n'est pas un comportement.
+        let r = exe(SigStatus::Absent, &[("CryptEncrypt", Severity::Medium)], &[("Ransomware_Modern_Families", Severity::Critical)]);
+        let d = r.detections.iter().find(|d| d.value == "CryptEncrypt").unwrap();
+        assert!(d.factors.iter().all(|f| f.delta <= 0), "{:?}", d.factors.iter().map(|f| (&f.label, f.delta)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn le_marqueur_de_commentaire_depend_du_langage() {
+        assert!(is_comment("# x", "PS1"));
+        assert!(!is_comment("'x' | powershell", "PS1"), "chaîne PowerShell, pas un commentaire");
+        assert!(is_comment("' x", "VBS"));
+        assert!(!is_comment(":: x", "PS1"), "`::` n'est un commentaire qu'en batch");
+        assert!(is_comment(":: x", "BAT"));
+        assert!(!is_comment("* f(x)", "JS"), "multiplication sur une ligne de continuation");
+        assert!(!is_comment("<# note #> f $x", "PS1"), "code après la fermeture du bloc");
+        assert!(is_comment("<# x #>", "PS1"));
+    }
+
+    #[test]
+    fn categories_exhaustives() {
+        assert_eq!(classify(99, 1, true).0, "menace_confirmee");
+        assert_eq!(classify(80, 3, false).0, "menace_probable");
+        assert_eq!(classify(40, 2, false).0, "douteux");
+        assert_eq!(classify(12, 4, false).0, "faux_positif_probable");
+        assert_eq!(classify(2, 0, false).0, "sain");
     }
 }

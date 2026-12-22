@@ -9,6 +9,10 @@ use crate::report::types::{IoC, ScriptInfo, ScriptMatchedLine, Severity};
 static RE_BASE64: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/]{64,}={0,2}").unwrap());
 
+/// Candidat Base64 court : une commande PowerShell `-EncodedCommand` tient en 30 caractères.
+static RE_ENCODED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/]{24,}={0,2}").unwrap());
+
 static RE_CONCAT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"['"][^'"]{1,3}['"]\s*\+\s*['"]"#).unwrap());
 
@@ -76,9 +80,42 @@ pub fn analyze(path: &Path, content: &str) -> (ScriptInfo, Vec<IoC>) {
         }
     }
 
+    // Couche cachée : commandes dissimulées dans du Base64 (PowerShell -EncodedCommand,
+    // FromBase64String…). Sans décodage, un script entièrement encodé ne montrait qu'un
+    // « blob Base64 » anodin et passait pour sain.
+    let mut hidden_calls: Vec<&str> = Vec::new();
+    for text in hidden_text(content) {
+        let low = text.to_lowercase();
+        for (pattern, description, severity) in DANGEROUS_CALLS {
+            if !contains_token(&low, &pattern.to_lowercase()) {
+                continue;
+            }
+            if !hidden_calls.contains(pattern) {
+                hidden_calls.push(pattern);
+            }
+            if !dangerous_calls.iter().any(|c| c == pattern) {
+                dangerous_calls.push(pattern.to_string());
+                ioc_list.push(IoC {
+                    ioc_type: "Appel dangereux".to_string(),
+                    value: pattern.to_string(),
+                    severity: severity.clone(),
+                    description: format!("{description} (dans une charge Base64 décodée)"),
+                });
+            }
+            if matched_lines.iter().filter(|m| m.pattern == *pattern).count() < 3 {
+                let excerpt: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
+                matched_lines.push(ScriptMatchedLine {
+                    line_number: 0,
+                    pattern: pattern.to_string(),
+                    line_content: format!("[Base64 décodé] {excerpt}"),
+                });
+            }
+        }
+    }
+
     let base64_blobs_count = count_base64_blobs(content);
     let base64_samples = get_base64_samples(content);
-    let obfuscation_detected = base64_blobs_count > 0 || detect_obfuscation(content);
+    let obfuscation_detected = !hidden_calls.is_empty() || base64_blobs_count > 0 || detect_obfuscation(content);
 
     if base64_blobs_count > 0 {
         ioc_list.push(IoC {
@@ -86,6 +123,15 @@ pub fn analyze(path: &Path, content: &str) -> (ScriptInfo, Vec<IoC>) {
             value: format!("{} blob(s) Base64", base64_blobs_count),
             severity: Severity::High,
             description: "Blobs Base64 détectés — payload potentiellement caché".to_string(),
+        });
+    }
+
+    if !hidden_calls.is_empty() {
+        ioc_list.push(IoC {
+            ioc_type: "Obfuscation".to_string(),
+            value: format!("Commandes cachées dans du Base64 : {}", hidden_calls.join(", ")),
+            severity: Severity::Critical,
+            description: "Des commandes exécutables sont dissimulées dans un bloc encodé".to_string(),
         });
     }
 
@@ -110,6 +156,63 @@ pub fn analyze(path: &Path, content: &str) -> (ScriptInfo, Vec<IoC>) {
         },
         ioc_list,
     )
+}
+
+/// Texte dissimulé dans les blocs Base64 du script, sur deux niveaux d'encodage au plus.
+///
+/// Ne garde que ce qui se décode en TEXTE (UTF-16LE de PowerShell, ou UTF-8) : une image ou
+/// un certificat encodé ne produit rien. Bornes fixes : le contenu vient du fichier analysé.
+pub fn hidden_text(content: &str) -> Vec<String> {
+    let mut out = decode_layer(content);
+    let second: Vec<String> = out.iter().flat_map(|t| decode_layer(t)).take(16).collect();
+    out.extend(second);
+    out
+}
+
+fn decode_layer(content: &str) -> Vec<String> {
+    use base64::engine::{general_purpose, DecodePaddingMode, GeneralPurpose};
+    use base64::Engine;
+    const MAX_BLOCKS: usize = 64;
+    const MAX_BLOCK_LEN: usize = 1024 * 1024;
+    let engine = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        general_purpose::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut out = Vec::new();
+    for m in RE_ENCODED.find_iter(content).take(MAX_BLOCKS) {
+        let raw = m.as_str().trim_end_matches('=');
+        if raw.len() > MAX_BLOCK_LEN {
+            continue;
+        }
+        // Une longueur ≡ 1 (mod 4) n'est jamais du Base64 valide : le dernier caractère est du bruit.
+        let raw = if raw.len() % 4 == 1 { &raw[..raw.len() - 1] } else { raw };
+        let Ok(bytes) = engine.decode(raw) else { continue };
+        if let Some(text) = as_text(&bytes) {
+            out.push(text);
+        }
+    }
+    out
+}
+
+/// Octets → texte s'ils en sont vraiment (UTF-16LE ou UTF-8 presque entièrement imprimable).
+fn as_text(bytes: &[u8]) -> Option<String> {
+    let printable = |s: &str| {
+        let n = s.chars().count();
+        n >= 8 && s.chars().filter(|c| !c.is_control() || c.is_whitespace()).count() * 10 >= n * 9
+            && s.chars().filter(|c| c.is_ascii_alphabetic()).count() * 2 >= n
+    };
+    if bytes.len() >= 16 && bytes.len() % 2 == 0 {
+        let zeros = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
+        if zeros * 10 >= (bytes.len() / 2) * 8 {
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let s = String::from_utf16_lossy(&units);
+            return printable(&s).then_some(s);
+        }
+    }
+    let s = std::str::from_utf8(bytes).ok()?;
+    printable(s).then(|| s.to_string())
 }
 
 fn is_word(c: char) -> bool {

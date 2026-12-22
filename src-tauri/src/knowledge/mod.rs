@@ -440,6 +440,12 @@ pub fn other(ioc_type: &str, value: &str) -> Kb {
             "Nombreux logiciels légitimes se lancent au démarrage.",
             10,
         ),
+        "Obfuscation" if value.starts_with("Commandes cachées") => kb(
+            "Des commandes exécutables (téléchargement, exécution…) sont cachées dans un bloc Base64 que le script décode au moment de s'exécuter.",
+            "Encoder ses commandes sert à les soustraire aux antivirus et à la relecture : c'est la forme habituelle des « droppers » PowerShell.",
+            "Quelques outils de déploiement encodent une commande pour éviter les problèmes de guillemets ; ils n'y cachent généralement pas de téléchargement suivi d'exécution.",
+            65,
+        ),
         "Obfuscation" => kb(
             "Le script contient du texte encodé ou brouillé (Base64, hexadécimal, concaténations).",
             "Cache le vrai code aux antivirus et aux humains.",

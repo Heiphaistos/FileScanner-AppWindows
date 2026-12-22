@@ -287,6 +287,10 @@ mod tests {
     #[test]
     fn nom_de_fichier_avec_deux_points_nest_pas_un_parent() {
         assert!(!has_parent_dir_segment(r"C:\Users\x\rapport_archive..zip.json"));
-        assert!(has_parent_dir_segment(r"C:\Users\x\..\Windows\evil.json"));
+        // `\` n'est un séparateur que sous Windows : ailleurs ce chemin est un seul nom de fichier.
+        if cfg!(windows) {
+            assert!(has_parent_dir_segment(r"C:\Users\x\..\Windows\evil.json"));
+        }
+        assert!(has_parent_dir_segment("/home/x/../etc/evil.json"));
     }
 }

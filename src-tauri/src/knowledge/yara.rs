@@ -41,6 +41,12 @@ pub fn yara_rule(rule: &str, matched: &[String]) -> Kb {
             "Un article, un cours de sécurité ou un outil de déchiffrement peut citer ces phrases.",
             if n >= 2 { 72 } else { 55 },
         ),
+        "Ransomware_ShadowCopy" => kb(
+            "Contient la commande qui supprime les clichés instantanés ou les sauvegardes Windows.",
+            "Les rançongiciels détruisent les sauvegardes juste avant de chiffrer, pour empêcher toute restauration sans payer.",
+            "Outils de nettoyage de disque ou de sauvegarde qui purgent d'anciens clichés ; documentation d'administration.",
+            70,
+        ),
         "Ransomware_Payment" => kb(
             "Mentionne à la fois Bitcoin et le navigateur Tor.",
             "Instructions de paiement de rançon typiques.",

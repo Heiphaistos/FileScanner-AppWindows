@@ -100,6 +100,20 @@ fn build_rules() -> Vec<Rule> {
             ],
             require_all: true,
         },
+        // Comportement (pas un nom) : destruction des sauvegardes avant chiffrement.
+        Rule {
+            name: "Ransomware_ShadowCopy",
+            description: txt!("Suppression des clichés instantanés / sauvegardes Windows"),
+            severity: Severity::Critical,
+            patterns: vec![
+                ps(sig!("vssadmin delete shadows")),
+                ps(sig!("vssadmin.exe delete shadows")),
+                ps(sig!("wmic shadowcopy delete")),
+                ps(sig!("wbadmin delete catalog")),
+                ps(sig!("recoveryenabled no")),
+            ],
+            require_all: false,
+        },
         Rule {
             name: "Ransomware_Payment",
             description: txt!("Instructions paiement ransom (BTC + Tor)"),

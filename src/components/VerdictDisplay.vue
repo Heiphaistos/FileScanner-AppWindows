@@ -34,6 +34,13 @@ const scoreClass = computed(() => {
       <span class="verdict-score" :class="scoreClass">{{ result.verdict_score }}/100</span>
     </div>
 
+    <!-- Catégorie en clair : faux positif probable / menace probable / menace confirmée -->
+    <div v-if="a?.headline" class="category" :class="`cat-${a.category}`" role="status">
+      <strong>{{ a.headline }}</strong>
+      <p>{{ a.evidence }}</p>
+      <p class="advice">{{ a.advice }}</p>
+    </div>
+
     <div class="synthesis">
       <div class="gauge" title="Probabilité que le fichier soit réellement malveillant">
         <svg viewBox="0 0 100 100" width="104" height="104">
@@ -124,6 +131,13 @@ const scoreClass = computed(() => {
 </template>
 
 <style scoped>
+.category { margin: 12px 0; padding: 12px 14px; border-radius: 10px; border-left: 4px solid var(--border); background: var(--bg-surface); font-size: 12.5px; color: var(--text-secondary); }
+.category strong { display: block; font-size: 14px; color: var(--text-primary); margin-bottom: 4px; }
+.category .advice { margin-top: 6px; font-weight: 600; color: var(--text-primary); }
+.cat-sain, .cat-faux_positif_probable { border-left-color: var(--safe); }
+.cat-douteux { border-left-color: var(--suspicious); }
+.cat-menace_probable, .cat-menace_confirmee { border-left-color: var(--malicious); }
+
 .verdict-wrapper { display: flex; flex-direction: column; gap: 1rem; }
 
 .verdict-badge {
